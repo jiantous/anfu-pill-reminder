@@ -299,7 +299,14 @@ object ScheduleEngine {
                 remaining -= med.dosage * med.times.size
                 // <= 0 而不是 < 0：返回的是"最后一片被吃掉"的日子（够吃到 X 日），
                 // 而不是"第一天吃不上"的日子——那对用户没有意义。
-                if (remaining <= 0) return date
+                if (remaining <= 0) {
+                    // 若"吃完"正好落在疗程最后一天或之后，用户明天就停药了，
+                    // 根本不需要补药——判为"测不出"，否则排序会把它当成
+                    // 最紧急的药（见 DESIGN.md：疗程先结束不算库存紧张）。
+                    val end = med.endDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+                    if (end != null && !date.isBefore(end)) return null
+                    return date
+                }
             }
             // 疗程结束：库存还没耗尽就到终点了，视为"测不出"（见 doc）
             med.endDate?.let { e ->

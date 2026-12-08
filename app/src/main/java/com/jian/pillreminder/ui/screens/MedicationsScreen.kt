@@ -61,6 +61,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.text.KeyboardOptions
 import com.jian.pillreminder.data.Medication
+import com.jian.pillreminder.domain.MedSortMode
+import com.jian.pillreminder.domain.sortMeds
 import com.jian.pillreminder.domain.ScheduleEngine
 import com.jian.pillreminder.notify.Reminders
 import com.jian.pillreminder.ui.MedViewModel
@@ -87,10 +89,26 @@ fun MedicationsScreen(
     var stockEditing by remember { mutableStateOf<Medication?>(null) }
     var pendingClearSamples by remember { mutableStateOf(false) }
     var pausing by remember { mutableStateOf<Medication?>(null) }
-    // 排序方式用 rememberSaveable：切到别的页面回来还在
-    var sortMode by rememberSaveable { mutableStateOf(MedSortMode.NextDose) }
+    // 排序方式用 rememberSaveable 存**枚举名**而不是枚举对象：
+    // 枚举从 ui.screens 移到 domain 后类名变了，若直接存枚举，
+    // 进程被杀再恢复时旧 Bundle 里的类名找不到会回退默认值。
+    // 存名字字符串则与类位置无关，升级前后都能正确恢复。
+    var sortModeName by rememberSaveable { mutableStateOf(MedSortMode.NextDose.name) }
+    val sortMode = MedSortMode.entries.firstOrNull { it.name == sortModeName }
+        ?: MedSortMode.NextDose
 
-    val active = remember(meds, sortMode) { sortMeds(meds.filterNot { it.archived }, sortMode) }
+    // 排序依赖"现在"：库存按够吃到哪天算、下次服用按最近时刻算。
+    // 接上 vm.now（前台每分钟心跳 + ON_RESUME 刷新），跨过服药时刻/零点时
+    // 排序会自动更新，不会停在一小时前的状态。
+    val now by vm.now.collectAsState()
+    val active = remember(meds, sortMode, now) {
+        sortMeds(
+            meds.filterNot { it.archived },
+            sortMode,
+            today = now.toLocalDate(),
+            now = now
+        )
+    }
     val archived = meds.filter { it.archived }
 
     // LazyListScope 不是 Composable 上下文，主题色得先在 Composable 里取出来再传进去
@@ -118,7 +136,7 @@ fun MedicationsScreen(
 
         // 药多了排序才有意义，≤3 种时藏起来省地方
         if (active.size > 3) {
-            item { SortBar(sortMode, onSort = { sortMode = it }) }
+            item { SortBar(sortMode, onSort = { sortModeName = it.name }) }
         }
 
         MedSection(
@@ -126,6 +144,7 @@ fun MedicationsScreen(
             count = active.size,
             labelColor = primaryColor,
             meds = active,
+            today = now.toLocalDate(),
             onOpen = onOpenMedication,
             onArchive = { vm.toggleArchived(it) },
             onDelete = { pendingDelete = it },
@@ -141,6 +160,7 @@ fun MedicationsScreen(
             count = archived.size,
             labelColor = neutralColor,
             meds = archived,
+            today = now.toLocalDate(),
             onOpen = onOpenMedication,
             onArchive = { vm.toggleArchived(it) },
             onDelete = { pendingDelete = it },
@@ -216,6 +236,7 @@ private fun LazyListScope.MedSection(
     count: Int,
     labelColor: Color,
     meds: List<Medication>,
+    today: java.time.LocalDate,
     onOpen: (String) -> Unit,
     onArchive: (Medication) -> Unit,
     onDelete: (Medication) -> Unit,
@@ -228,6 +249,7 @@ private fun LazyListScope.MedSection(
     items(meds, key = { it.id }) { med ->
         MedicationCard(
             med = med,
+            today = today,
             modifier = Modifier.animateItem(
                 fadeInSpec = spring(stiffness = Spring.StiffnessMediumLow),
                 fadeOutSpec = spring(stiffness = Spring.StiffnessMediumLow),
@@ -246,38 +268,6 @@ private fun LazyListScope.MedSection(
 }
 
 /** 药箱排序方式。 */
-private enum class MedSortMode(val label: String) {
-    /** 按下一次该吃的时间——最贴近"接下来该吃什么"。 */
-    NextDose("下次服用"),
-    Name("药名"),
-    /** 库存越紧的排越前，没设库存的排最后。 */
-    Stock("库存")
-}
-
-/**
- * 计算排序用的"下次服用时刻"。拿不到（已停用/关提醒/疗程结束）的给一个极大值，
- * 让它们沉到底——它们本来就不是"接下来要吃"的。
- */
-private fun nextDoseEpoch(med: Medication): Long {
-    if (med.archived || !med.remindersEnabled || med.times.isEmpty()) return Long.MAX_VALUE
-    return ScheduleEngine.nextOccurrence(med, java.time.LocalDateTime.now())
-        ?.let { ScheduleEngine.toEpochMillis(it) } ?: Long.MAX_VALUE
-}
-
-/** 按所选方式排序，返回一个稳定的新列表。 */
-private fun sortMeds(list: List<Medication>, mode: MedSortMode): List<Medication> = when (mode) {
-    MedSortMode.NextDose -> list.sortedBy { nextDoseEpoch(it) }
-    MedSortMode.Name -> list.sortedBy { it.name.ifBlank { "未命名药品" } }
-    MedSortMode.Stock -> {
-        // (是否低库存, 现有量) 双关键字：低库存的优先，同档按现有量升序。
-        // 没设库存的 (false, MAX) 自然沉底。
-        list.sortedWith(compareBy(
-            { !(it.stockRemaining != null && it.stockRemaining <= it.stockThreshold) },
-            { it.stockRemaining ?: Double.MAX_VALUE }
-        ))
-    }
-}
-
 /** 排序选择条。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -357,6 +347,8 @@ private fun SampleTag() = StatusTag("示例")
 @Composable
 private fun MedicationCard(
     med: Medication,
+    /** 与排序共用的时间基准，保证「够吃到」文案和排序顺序一致。 */
+    today: java.time.LocalDate,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
     onArchive: () -> Unit,
@@ -504,8 +496,9 @@ private fun MedicationCard(
                 Spacer(Modifier.height(12.dp))
                 val low = remaining <= med.stockThreshold
                 // 库存测算：够吃到哪天。测算口径见 ScheduleEngine.stockRunOutDate。
-                val runOut = remember(med) {
-                    ScheduleEngine.stockRunOutDate(med, LocalDate.now())
+                // 与排序用同一个时间基准，保证「够吃到 X 日」和排序顺序永远一致
+                val runOut = remember(med, today) {
+                    ScheduleEngine.stockRunOutDate(med, today)
                 }
                 // 满格参考用"从今天算 30 天的用量"：进度条回答的问题是
                 // "这个量够不够近期一阵子"，30 天对续药决策正好。
