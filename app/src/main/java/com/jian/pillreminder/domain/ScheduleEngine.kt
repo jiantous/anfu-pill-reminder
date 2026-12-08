@@ -22,7 +22,13 @@ data class DoseItem(
     val status: DoseStatus,
     val actedAtMillis: Long? = null,
     /** 被临时挪到的时刻，null = 没挪过。只影响显示与响铃，不影响身份。 */
-    val movedTo: TimeOfDay? = null
+    val movedTo: TimeOfDay? = null,
+    /**
+     * 孤儿条目：已打卡、但该时刻已不在当前计划里（用户改过时刻/次数）。
+     * 由 dosesForDate 的回收逻辑生成，用于界面标注"原计划时刻的记录"。
+     * 不参与打卡/撤销判定（身份仍是 time）。
+     */
+    val isOrphan: Boolean = false
 ) {
     val key: String get() = "${medication.id}|$date|${time.format()}"
 
@@ -112,7 +118,18 @@ object ScheduleEngine {
         return meds
             .filter { isDueOn(it, date) }
             .flatMap { med ->
-                med.times.map { t ->
+                // 这一天按哪套时刻：取世代列表中「生效日 ≤ 这一天」的最后一条。
+                // 从未改过（列表为空）就取 med.times，与原行为一致。
+                // 注意 maxByOrNull 在键相等时取**第一个**——同一天反复修改时
+                // 会错取第一条而非最后一次。用 lastOrNull 显式取列表顺序的
+                // 最后一条（列表本身就是按时间追加的，顺序即语义）。
+                val eraTimes = med.timeHistory
+                    .filter { it.effectiveFrom <= dateStr }
+                    .lastOrNull()
+                    ?.times
+                    ?: med.times
+
+                val items = eraTimes.map { t ->
                     val idKey = "${med.id}|${t.format()}"
                     val log = logIndex[idKey]
                     DoseItem(
@@ -124,6 +141,57 @@ object ScheduleEngine {
                         movedTo = overrideIndex[idKey]?.newTime
                     )
                 }
+
+                // 「记录」与「显示」分离：已打卡但不在当前世代时刻里的记录
+                // （比如当天 8→9 打了卡、又改回 8，那条 9:00 的打卡），
+                // 作为孤儿记录附加在清单末尾——记录绝不能因为改显示而消失。
+                val shownKeys = items.map { "${it.medication.id}|${it.time.format()}" }.toSet()
+                val orphans = logIndex.values.filter { log ->
+                    log.medicationId == med.id &&
+                        log.status != DoseStatus.PENDING &&
+                        "${log.medicationId}|${log.time.format()}" !in shownKeys
+                }.map { log ->
+                    DoseItem(
+                        medication = med,
+                        date = date,
+                        time = log.time,
+                        status = log.status,
+                        actedAtMillis = log.actedAtMillis,
+                        movedTo = null,
+                        isOrphan = true
+                    )
+                }
+
+                // 孤儿归并：同药同天存在孤儿 TAKEN 时，当前计划的一条 PENDING
+                // 实际上已服用（用户在旧时刻吃了，又改了计划）——把它提升为
+                // TAKEN 并吸收孤儿。日历/依从率/streak/CSV 全走本函数，
+                // 归并放这里所有下游口径自动一致：
+                //   "计划 1 次 + 孤儿已服 1 次" = 当天完成，而不是误标漏服。
+                // 没有可吸收的 PENDING 时孤儿原样保留（多吃了一次也是真实记录）。
+                val merged: List<DoseItem> = if (orphans.none { it.status == DoseStatus.TAKEN }) {
+                    items + orphans
+                } else {
+                    // 逐条配对：一条 PENDING 吸收一条 TAKEN 孤儿（取其 actedAtMillis）。
+                    // absorbedMillis 记录被吸收孤儿的身份——计划条目少于孤儿数时
+                    // （同一天吃了多次又改计划），多出的孤儿按身份保留，不会错删。
+                    val takenOrphans = orphans.filter { it.status == DoseStatus.TAKEN }
+                    val absorbedMillis = mutableSetOf<Long?>()
+                    val promoted = items.map { item ->
+                        val nextOrphan = takenOrphans.firstOrNull { it.actedAtMillis !in absorbedMillis }
+                        if (item.status == DoseStatus.PENDING && nextOrphan != null) {
+                            absorbedMillis.add(nextOrphan.actedAtMillis)
+                            item.copy(status = DoseStatus.TAKEN, actedAtMillis = nextOrphan.actedAtMillis)
+                        } else item
+                    }
+                    // 只丢弃被吸收的孤儿（按身份比对）；SKIPPED 孤儿不参与吸收
+                    // （跳过的是旧计划那次，与新计划的待服不是一回事，保留展示）
+                    val keptOrphans = orphans.filter { o ->
+                        !(o.status == DoseStatus.TAKEN && o.actedAtMillis in absorbedMillis)
+                    }
+                    promoted + keptOrphans
+                }
+
+                merged
             }
             // 按实际提醒时刻排序，挪走的那条才会出现在清单里它该在的位置
             .sortedWith(compareBy({ it.effectiveTime.minutesOfDay }, { it.medication.name }))

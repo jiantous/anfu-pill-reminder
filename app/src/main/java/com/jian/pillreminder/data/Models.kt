@@ -43,6 +43,55 @@ data class TimeOfDay(val hour: Int, val minute: Int) : Comparable<TimeOfDay> {
     val minutesOfDay: Int get() = hour * 60 + minute
 }
 
+/**
+ * 时刻变更史中的一条世代：从 [effectiveFrom] 这天起（含当天），计划时刻是 [times]。
+ * 按生效日升序排列，最后一条就是当前生效的计划。
+ */
+@Serializable
+data class TimeEra(
+    /** 生效日（含当天），ISO-8601。 */
+    val effectiveFrom: String,
+    /** 这段时期的计划时刻列表。 */
+    val times: List<TimeOfDay>
+) {
+    companion object
+}
+
+/**
+ * 世代列表的追加规则（纯函数，便于测试）。
+ *
+ * **纯追加、永不删除**（用户确认的"记录起点与当前显示分离"）：
+ * 每次 times 变化都追加一条世代，**不做"同一天替换"**。
+ * 曾经的替换规则在"8→9 打卡、当天再改回 8"场景下会把 9:00 的世代删掉，
+ * 9:00 的打卡记录随之失联——记录绝不能因为改显示而消失。
+ *
+ * 同一天多次修改的代价是多出几条中间世代，但每条间隔极短、语义仍正确：
+ * 每一天按「生效日 ≤ 该日」的最后一条取计划，当天反复改就以当天最后一条为准，
+ * 而更早日期的世代永远不受影响。
+ *
+ * - [oldTimes] 是「变更前」的实际时刻（med.times），与列表末尾可能一致
+ *   也可能不一致（不一致 = 列表来自旧版迁移或中间态），先补基线再追加
+ */
+fun TimeEra.Companion.appendEra(
+    history: List<TimeEra>,
+    oldTimes: List<TimeOfDay>,
+    startDate: String,
+    newTimes: List<TimeOfDay>,
+    today: String
+): List<TimeEra> {
+    val baseEra = TimeEra(
+        effectiveFrom = history.firstOrNull()?.effectiveFrom ?: startDate,
+        times = oldTimes
+    )
+    val prevEras = if (history.isNotEmpty() && history.last().times == oldTimes) {
+        history
+    } else {
+        history + baseEra
+    }
+    // 纯追加。哪怕同一天反复改，也只往列表尾部加，不动任何已有世代。
+    return prevEras + TimeEra(effectiveFrom = today, times = newTimes)
+}
+
 /** 药品 + 它的用药计划。一条 Medication 就是用户界面上的"一种药"。 */
 @Serializable
 data class Medication(
@@ -78,6 +127,43 @@ data class Medication(
      * 界面上会标注「示例」并提供一键清除，避免和真实用药混淆。
      */
     val isSample: Boolean = false,
+    /**
+     * 服药时刻变更的生效日，ISO-8601。null = 从未改过时刻。
+     *
+     * 为什么需要它：DoseLog 的身份是「药 + 日期 + 时刻」，改时刻后
+     * 历史记录用新时刻查不到，会全部变成"待服用"——用户看到统计失效。
+     *
+     * 处理策略（用户确认）：
+     * - 该日期**之前**的记录，仍按 [previousTimes] 里的旧时刻匹配
+     * - 该日期**及之后**的记录，按当前 [times] 匹配
+     * - 次数变化时不写这个字段（见 MedRepository.upsertMedication），
+     *   避免"1 次改 2 次"这类情况把历史错配
+     */
+    /**
+     * 时刻变更史（世代列表，按生效日升序）。空列表 = 从未改过。
+     *
+     * 为什么是列表而不是单一标记：DoseLog 的身份是「药 + 日期 + 时刻」，
+     * 用户可能连续多次修改（8:00→9:00→10:00，或先改时刻再改次数），
+     * 单一标记只能存两代时刻，第二次修改就会覆盖第一次的旧时刻，
+     * 导致更早的历史记录失联。
+     *
+     * 规则（用户确认）：
+     * - 保存时只要 times 变了（时刻、次数、或同时改），就追加一条世代
+     * - 同一天的多次修改**替换**当天条目，不叠加
+     * - 查询某日的计划时刻 = 取「生效日 ≤ 该日」的最后一条
+     * - 当前 [times] 始终等于列表最后一条的 times（保存时保证）
+     *
+     * 旧版本的 timesChangedOn/previousTimes 单一标记在数据迁移时
+     * 转换为本列表的第一条记录（见 MedRepository.migrate）。
+     */
+    val timeHistory: List<TimeEra> = emptyList(),
+    // ---- 以下两个字段已废弃，仅为读取旧数据保留 ----
+    // 上一版"单一标记"修复包写入过这两个字段；新代码读写一律用 timeHistory。
+    // 注意**不能**加 @Transient：那会让解码时旧值被丢弃，迁移就无从读起。
+    // 正常字段参与反序列化，migrate(v1→v2) 读到后转换成世代列表并清零写回；
+    // v2 之后的写盘会带 null/[] 默认值，无实际影响。
+    val timesChangedOn: String? = null,
+    val previousTimes: List<TimeOfDay> = emptyList(),
     /**
      * 暂停到这一天为止（含当天），ISO-8601。null = 没暂停。
      *

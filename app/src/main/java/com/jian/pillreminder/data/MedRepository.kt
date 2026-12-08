@@ -138,6 +138,41 @@ class MedRepository private constructor(private val file: File) {
             )
         }
 
+        // v1 → v2：时刻变更从单一标记（timesChangedOn/previousTimes，
+        // 只存得下两代）升级为世代列表 timeHistory。
+        //
+        // 脏数据修正：上一版"同天替换"bug 可能把 previousTimes 覆盖成
+        // 中间时刻（如 8→9→8 时被写成 [9:00]），直接拿来当基线会让
+        // 生效日之前的所有历史日期显示错误时刻。基线改用**打卡记录反推**：
+        // 取生效日之前（不含）该药所有打卡时刻的集合——那就是变更前
+        // 真实在用的时刻。没有打卡记录时退回 previousTimes（无从反推，
+        // 保持原值至少不会更糟）。
+        if (data.schemaVersion < 2) {
+            data = data.copy(
+                medications = data.medications.map { med ->
+                    if (med.timesChangedOn != null && med.previousTimes.isNotEmpty()) {
+                        // 反推基线：生效日之前该药真实打卡过的时刻
+                        val inferredBase = data.logs
+                            .filter { it.medicationId == med.id && it.date < med.timesChangedOn!! }
+                            .map { it.time }
+                            .distinct()
+                            .sorted()
+                        val baseTimes = if (inferredBase.isNotEmpty()) inferredBase
+                        else med.previousTimes
+                        med.copy(
+                            timeHistory = listOf(
+                                TimeEra(med.startDate, baseTimes),
+                                TimeEra(med.timesChangedOn, med.times)
+                            ),
+                            // 转换完成，废弃字段清零，不再写回数据文件
+                            timesChangedOn = null,
+                            previousTimes = emptyList()
+                        )
+                    } else med
+                }
+            )
+        }
+
         val migrated = data.copy(schemaVersion = CURRENT_SCHEMA)
         // 立刻落盘，避免每次启动都重复迁移
         persist(migrated, sync = true)
@@ -229,8 +264,25 @@ class MedRepository private constructor(private val file: File) {
     }
 
     fun upsertMedication(med: Medication) = update { d ->
-        val m = med.normalized()
-        val idx = d.medications.indexOfFirst { it.id == m.id }
+        val idx = d.medications.indexOfFirst { it.id == med.id }
+        val old = if (idx >= 0) d.medications[idx] else null
+
+        // 时刻变更史（世代模型）：计算逻辑抽到 TimeEra.appendEra，
+        // 测试可以直接覆盖（Repository 是单例，测试无法构造）。
+        val m = med.normalized().let { base ->
+            if (old == null || old.times == base.times) {
+                // 新药，或时刻没变：历史保持原样
+                base
+            } else {
+                base.copy(
+                    timeHistory = TimeEra.appendEra(
+                        old.timeHistory, old.times, old.startDate,
+                        base.times, LocalDate.now().toString()
+                    )
+                )
+            }
+        }
+
         val list = if (idx >= 0) d.medications.toMutableList().also { it[idx] = m }
         else d.medications + m
         d.copy(medications = list)
@@ -375,7 +427,7 @@ class MedRepository private constructor(private val file: File) {
 
     companion object {
         /** 当前数据格式版本，见 [AppData.schemaVersion]。 */
-        const val CURRENT_SCHEMA = 1
+        const val CURRENT_SCHEMA = 2
 
         /** 见 [Medication.normalized]：脏数据剂量的最小有效值。 */
         const val MIN_VALID_DOSAGE = 0.05

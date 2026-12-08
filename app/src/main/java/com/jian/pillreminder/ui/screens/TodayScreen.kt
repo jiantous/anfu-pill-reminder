@@ -588,6 +588,11 @@ private fun DoseCard(
                                 append("（原 ")
                                 append(item.time.format())
                                 append("）")
+                            } else if (item.isOrphan) {
+                                // 改时刻前的旧记录：标注它属于原计划，
+                                // 与当前计划条目区分开，避免"这药怎么有两条"的困惑
+                                append(item.time.format())
+                                append(" · 原计划的记录")
                             } else {
                                 append(item.time.format())
                             }
