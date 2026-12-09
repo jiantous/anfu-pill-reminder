@@ -35,6 +35,8 @@ release-v*/
 
 # 给 AI 助手看的项目约定，不是 App 的一部分
 CLAUDE.md
+# 本机发布流程与署名规则，不进仓库
+RELEASING.md
 
 # Python 缓存
 __pycache__/
