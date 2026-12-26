@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.Update
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Today
@@ -91,7 +92,11 @@ fun TodayScreen(
     modifier: Modifier = Modifier,
     /** 点低库存横幅时跳到药箱页（管理库存的入口在那边）。 */
     onOpenMeds: () -> Unit = {},
-    permissionBanner: (@Composable () -> Unit)? = null
+    permissionBanner: (@Composable () -> Unit)? = null,
+    /** 有新版时显示更新横幅（null = 无更新或未查）。 */
+    updateAvailable: com.jian.pillreminder.update.UpdateChecker.Result? = null,
+    /** 点更新横幅时打开 Releases 页。 */
+    onOpenReleases: () -> Unit = {}
 ) {
     val doses by vm.dosesForSelectedDate.collectAsState()
     val date by vm.selectedDate.collectAsState()
@@ -144,6 +149,12 @@ fun TodayScreen(
 
         if (total > 0) {
             item { ProgressSummary(taken = taken, total = total) }
+        }
+
+        // 更新横幅：放在进度卡之后、低库存之前——提醒体检（权限）>
+        // 吃药进度 > 有新版可用 > 药快吃完了，按对服药的影响程度排序
+        (updateAvailable as? com.jian.pillreminder.update.UpdateChecker.Result.UpdateAvailable)?.let { update ->
+            item(key = "update-banner") { UpdateBanner(update, onOpenReleases) }
         }
 
         if (lowStock.isNotEmpty()) {
@@ -261,10 +272,33 @@ fun TodayScreen(
     }
 }
 
-/**
- * 今日清单的一节（已错过/待服用/已完成）。三节除了标题和颜色，
- * 卡片和动画完全一致——曾经三段复制粘贴，改一处动画要同步三处。
- */
+/** 有新版时的更新横幅：与低库存横幅同一套样式语言（图标+文案+整卡可点）。 */
+@Composable
+private fun UpdateBanner(update: com.jian.pillreminder.update.UpdateChecker.Result.UpdateAvailable, onOpenReleases: () -> Unit) {
+    Card(
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+        ),
+        // 整卡可点：直接送浏览器到 Releases 页
+        onClick = onOpenReleases
+    ) {
+        Row(
+            Modifier.padding(20.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Filled.Update, contentDescription = null)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text("有新版 ${update.latestTag.removePrefix("v")}", style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(2.dp))
+                Text("点此查看并下载", style = MaterialTheme.typography.bodySmall)
+            }
+            Icon(Icons.Filled.ChevronRight, contentDescription = "查看并下载新版")
+        }
+    }
+}
 private fun LazyListScope.DoseSection(
     label: String,
     count: Int,

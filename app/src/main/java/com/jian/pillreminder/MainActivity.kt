@@ -113,13 +113,16 @@ class MainActivity : ComponentActivity() {
         isColdStart = savedInstanceState == null
         enableEdgeToEdge()
         Reminders.ensureChannels(this)
+        // debug 专用：adb 启动时带 route extra 直达某页，方便真机验证
+        val initialRoute = intent?.getStringExtra("debug_route")
+
         setContent {
             PillReminderTheme {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    PillApp(relaunchSignal.intValue, isColdStart)
+                    PillApp(relaunchSignal.intValue, isColdStart, initialRoute)
                 }
             }
         }
@@ -176,7 +179,7 @@ private val LeafletResultSaver = androidx.compose.runtime.saveable.Saver<
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PillApp(relaunchSignal: Int = 0, isColdStart: Boolean = true) {
+private fun PillApp(relaunchSignal: Int = 0, isColdStart: Boolean = true, initialRoute: String? = null) {
     val vm: MedViewModel = viewModel()
     // rememberNavController：旋转/系统回收重建时返回栈自动恢复（编辑页不丢）；
     // 冷启动兜底回今天页（下方 LaunchedEffect），"每次打开先看到今天"不变
@@ -202,7 +205,9 @@ private fun PillApp(relaunchSignal: Int = 0, isColdStart: Boolean = true) {
     // 强制回今天页时台账草稿一并作废，否则下次加药弹残稿触发挽留。
     LaunchedEffect(Unit) {
         vm.rescheduleAllAlarms()
-        if (isColdStart && route != Dest.Today.route) {
+        if (!initialRoute.isNullOrBlank()) {
+            nav.navigate(initialRoute)
+        } else if (isColdStart && route != Dest.Today.route) {
             vm.clearAllEditDrafts()
             nav.navigate(Dest.Today.route) {
                 popUpTo(nav.graph.id) { inclusive = true }

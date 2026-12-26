@@ -20,6 +20,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -39,9 +40,9 @@ const val PROJECT_URL = "https://github.com/jiantous/anfu-pill-reminder"
 /**
  * 版本发布页。
  *
- * 安服**不能自动检查更新**——没申请网络权限，做不到。所以只能把人送到这个页面
- * 自己看。打开网页和发邮件都是把 Intent 交给别的 App 处理，不需要本应用联网，
- * 这跟"自己去下载一个版本号"是两回事。
+ * 更新检查在 MainActivity 启动/回前台时自动做（一天一次，见 UpdateChecker），
+ * 这里只在有新版时展示更新卡。打开网页和发邮件都是把 Intent 交给别的 App
+ * 处理，不需要本应用自己渲染页面。
  */
 const val RELEASES_URL = "$PROJECT_URL/releases"
 
@@ -124,7 +125,7 @@ fun AboutScreen(
                     Text("隐私", style = MaterialTheme.typography.titleSmall)
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "没有网络权限，数据只存在这台手机上。",
+                        "App 仅在检查更新时访问 GitHub，不发送任何隐私信息。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

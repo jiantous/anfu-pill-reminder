@@ -119,25 +119,60 @@ object Reminders {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) am.canScheduleExactAlarms() else true
     }
 
-    /** 稳定的 requestCode：同一药同一时刻始终映射到同一个闹钟。 */
-    private fun requestCode(medId: String, time: TimeOfDay): Int =
-        (medId.hashCode() * 31 + time.minutesOfDay) and 0x0FFFFFFF
+    /**
+     * 稳定的 requestCode：同一药同一时刻的同一偏移日始终映射到同一个闹钟。
+     *
+     * 冗余排闹钟（D 方案）：每个时刻不是只排"下一次"，而是排**未来 3 天**各一只
+     * （dayOffset 0/1/2）。单只被 ROM 吞掉不再断链——三只里只要任一只成功触发，
+     * 接收端 rescheduleFor 会把未来 3 天重新补满。编码 = 旧编码 * 8 + dayOffset，
+     * 低 3 位放偏移日，乘 8 后哈希仍均匀分布，同药同时刻的三个槽互不碰撞。
+     */
+    private fun requestCode(medId: String, time: TimeOfDay, dayOffset: Int = 0): Int =
+        ((medId.hashCode() * 31 + time.minutesOfDay) * 8 + dayOffset) and 0x0FFFFFFF
 
     /**
-     * 延后提醒（稍后提醒 / 临时改时间）的闹钟槽位。
+     * 旧版（v1.1.21 及以前）的单槽编码。只在升级后第一次 rescheduleAll 时
+     * 用于取消残留在系统里的旧闹钟——旧闹钟不取消会照响一次且无法被新台账管理。
+     * 台账迁移到新格式后此函数不再有匹配对象，自然失效，但保留以清存量。
+     */
+    private fun legacyRequestCode(medId: String, time: TimeOfDay): Int =
+        (medId.hashCode() * 31 + time.minutesOfDay) and 0x0FFFFFFF
+
+    // ---- 测试入口：编码碰撞性质的暴力验证（RedundantRequestCodeTest）----
+    fun requestCodeForTest(medId: String, time: TimeOfDay, dayOffset: Int): Int =
+        requestCode(medId, time, dayOffset)
+
+    fun legacyRequestCodeForTest(medId: String, time: TimeOfDay): Int =
+        legacyRequestCode(medId, time)
+
+    fun deferredRequestCodeForTest(medId: String, time: TimeOfDay): Int =
+        deferredRequestCode(medId, time)
+
+    fun resumeRequestCodeForTest(medId: String): Int = resumeRequestCode(medId)
+
+    /**
+     * 延后提醒（稍后提醒 / 临时改时间）的闹钟槽位：低 3 位取 3。
      *
      * 必须和常规槽位分开：常规闹钟和延后闹钟的 action 都是 [ACTION_FIRE]，
      * 而 PendingIntent 的相等性判断（Intent.filterEquals）**不看 extras**，
      * 只看 requestCode 和组件。同一个 requestCode 会让延后闹钟直接覆盖掉
-     * 明天同一时刻的常规闹钟。
+     * 常规闹钟（或反过来）。
      *
-     * 掩码取 0x5A5A 是有讲究的：它翻转的位使任意两个 requestCode 的最小异或差为 9638，
-     * 而同一种药两个时刻的 requestCode 相差最多 1439（一天的分钟数），
-     * 所以延后槽绝不会撞上同一种药另一个时刻的常规槽。
-     * 新增掩码时必须保持这个性质（最小异或差 > 1439）。
+     * 槽位式隔离是结构性的：常规槽是 (base+min)*8+d（d∈0..2），延后槽是
+     * (base+min)*8+3，相等要求 min*8+(d−3)=0，无解——同一药内任何时刻的
+     * 任何偏移日都不会撞。旧版用 xor 0x5A5A 掩码（最小异或距离 9638 > 1439），
+     * 但冗余编码把同药槽位差放大到 11514 后该论证失效（v1.1.22 自查发现），
+     * 故改为槽位式。
      */
     private fun deferredRequestCode(medId: String, time: TimeOfDay): Int =
-        requestCode(medId, time) xor 0x5A5A
+        ((medId.hashCode() * 31 + time.minutesOfDay) * 8 + 3) and 0x0FFFFFFF
+
+    /**
+     * 旧版（v1.1.21-）延后槽编码（旧常规 xor 0x5A5A）。升级清理用：
+     * 升级时若有排队中的「稍后提醒/临时改时间」闹钟，得按旧编码才取消得掉。
+     */
+    private fun legacyDeferredRequestCode(medId: String, time: TimeOfDay): Int =
+        legacyRequestCode(medId, time) xor 0x5A5A
 
     // ---- 已排闹钟的台账 ----
     //
@@ -148,17 +183,26 @@ object Reminders {
 
     private const val PREFS = "reminder_alarms"
 
+    /** 每个时刻同时排的未来闹钟只数（冗余排闹钟，见 [requestCode]）。 */
+    const val REDUNDANT_DAYS = 3
+
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    /** 台账的存储格式："8:0,20:30"。抽成纯函数便于单元测试。 */
-    internal fun encodeTimes(times: List<TimeOfDay>): String =
-        times.joinToString(",") { "${it.hour}:${it.minute}" }
+    /**
+     * 台账的存储格式："8:0|3,20:30|3"（时刻|冗余天数）。抽成纯函数便于单元测试。
+     * 旧格式 "8:0,20:30"（无 |）按 1 天解析——升级后第一次 rescheduleAll
+     * 会按新格式重写，同时用 [legacyRequestCode] 清掉旧闹钟。
+     */
+    internal fun encodeTimes(times: List<TimeOfDay>, dayCount: Int): String =
+        times.joinToString(",") { "${it.hour}:${it.minute}|$dayCount" }
 
+    /** 兼容旧格式：返回时刻列表（丢弃天数信息）。 */
     internal fun decodeTimes(raw: String?): List<TimeOfDay> {
         if (raw.isNullOrBlank()) return emptyList()
         return raw.split(",").mapNotNull { token ->
-            val parts = token.split(":")
+            val timePart = token.substringBefore("|")
+            val parts = timePart.split(":")
             val h = parts.getOrNull(0)?.trim()?.toIntOrNull()
             val m = parts.getOrNull(1)?.trim()?.toIntOrNull()
             if (h != null && m != null && h in 0..23 && m in 0..59) TimeOfDay(h, m) else null
@@ -172,7 +216,7 @@ object Reminders {
     private fun setScheduledTimes(context: Context, medId: String, times: List<TimeOfDay>) {
         val editor = prefs(context).edit()
         if (times.isEmpty()) editor.remove(medId)
-        else editor.putString(medId, encodeTimes(times))
+        else editor.putString(medId, encodeTimes(times, REDUNDANT_DAYS))
         // 用 commit 而非 apply：排闹钟常发生在 BroadcastReceiver 里，
         // 台账没落盘就丢了会重新出现"旧闹钟取消不掉"的问题。文件很小，开销可忽略。
         editor.commit()
@@ -187,7 +231,13 @@ object Reminders {
             putExtra(EXTRA_MINUTE, time.minute)
         }
 
-    /** 为一种药的所有时刻安排"下一次"闹钟。 */
+    /**
+     * 为一种药的所有时刻安排未来 [REDUNDANT_DAYS] 天的闹钟。
+     *
+     * 每个时刻找它的下一次发生日，从那天起连续排出 3 天各一只（不是每 24h 一只，
+     * 而是按排程逐日找发生日——隔天/每周药自动跳过不发生的日子）。接收端任一
+     * 只触发后调 [scheduleFor] 重排，又补满 3 天。单只被 ROM 吞掉不断链。
+     */
     fun scheduleFor(context: Context, med: Medication) {
         val am = context.getSystemService(AlarmManager::class.java) ?: return
         // 先按台账清掉旧闹钟（可能包含已被用户删掉的时刻）
@@ -199,35 +249,41 @@ object Reminders {
         // 被「临时改时间」挪走的某次不排常规槽——它的新时刻已由延后槽负责。
         // 不跳过的话，改完时间回一次前台（rescheduleAll），原时刻的常规闹钟就复活了，
         // 又回到"原时刻照响 + 新时刻记录被误删"的老 bug。
-        // 按"下一次发生日"查 override：今天改的查今天、明天改的查明天，天然覆盖
-        // 任意日期（查看昨天时改的不会匹配到未来的 next，不受影响）。
         val overrides = MedRepository.get(context).data.value.doseOverrides
             .filter { it.medicationId == med.id }
         for (time in med.times) {
-            // 针对每个时刻单独找它的下一次发生日
             val single = med.copy(times = listOf(time))
-            val next = ScheduleEngine.nextOccurrence(single, now) ?: continue
-            // "下一次"那次已被挪走 → 让位给延后槽
-            val nextDate = next.toLocalDate().toString()
-            if (overrides.any { it.date == nextDate && it.originalTime == time }) continue
-            val triggerAt = ScheduleEngine.toEpochMillis(next)
-
-            val pi = PendingIntent.getBroadcast(
-                context,
-                requestCode(med.id, time),
-                fireIntent(context, med, time, next.toLocalDate().toString()),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-
-            val ok = runCatching {
-                if (canScheduleExact(context)) {
-                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
-                } else {
-                    // 没有精确闹钟权限时退化为可延迟闹钟，仍然会提醒，只是时间不精准
-                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
-                }
-            }.isSuccess
-            if (ok) scheduled += time
+            // 逐日找发生日，收集未来 REDUNDANT_DAYS 个
+            val occurrences = mutableListOf<LocalDateTime>()
+            var cursor = now
+            while (occurrences.size < REDUNDANT_DAYS) {
+                val next = ScheduleEngine.nextOccurrence(single, cursor) ?: break
+                occurrences += next
+                cursor = next // 从这个发生日之后继续找下一个
+            }
+            if (occurrences.isEmpty()) continue
+            var anyOk = false
+            occurrences.forEachIndexed { dayOffset, occurrence ->
+                val dateStr = occurrence.toLocalDate().toString()
+                // 这一天的那次已被挪走 → 该槽不排（延后槽负责），其余日子照排
+                if (overrides.any { it.date == dateStr && it.originalTime == time }) return@forEachIndexed
+                val triggerAt = ScheduleEngine.toEpochMillis(occurrence)
+                val pi = PendingIntent.getBroadcast(
+                    context,
+                    requestCode(med.id, time, dayOffset),
+                    fireIntent(context, med, time, dateStr),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                val ok = runCatching {
+                    if (canScheduleExact(context)) {
+                        am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                    } else {
+                        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                    }
+                }.isSuccess
+                if (ok) anyOk = true
+            }
+            if (anyOk) scheduled += time
         }
         setScheduledTimes(context, med.id, scheduled)
         // 撤掉延后槽后立即原位重建，不把责任推给 rescheduleAll。
@@ -262,6 +318,9 @@ object Reminders {
      * 取消某药的全部闹钟。
      * 按台账里"当初排进去的时刻"取消，同时也覆盖 med.times，
      * 这样即使台账丢了（旧版本升级上来）也能尽量清干净。
+     *
+     * 除新编码的 3 个冗余槽外，还取消旧版（v1.1.21-）单槽编码的闹钟——
+     * 升级安装后系统里仍挂着旧闹钟，不取消会照响一次且新台账管不到它。
      */
     fun cancelFor(context: Context, med: Medication) = cancelFor(context, med.id, med.times)
 
@@ -272,7 +331,13 @@ object Reminders {
             // 延后槽（稍后提醒 / 临时改时间）也要一起撤掉，否则会漏一个闹钟一直响。
             // 撤掉之后由 rescheduleAll 按 AppData.deferredReminders 重建——
             // 这就是延后提醒必须持久化的原因。
-            for (code in listOf(requestCode(medId, time), deferredRequestCode(medId, time))) {
+            val codes = buildList {
+                for (day in 0 until REDUNDANT_DAYS) add(requestCode(medId, time, day))
+                add(legacyRequestCode(medId, time)) // 旧版单槽残留
+                add(deferredRequestCode(medId, time))
+                add(legacyDeferredRequestCode(medId, time)) // 旧版延后槽残留
+            }
+            for (code in codes) {
                 val pi = PendingIntent.getBroadcast(
                     context,
                     code,
@@ -388,18 +453,20 @@ object Reminders {
         scheduleFor(context, med)
     }
 
-    /** 撤掉某一次服药的常规闹钟槽（临时改时间后，原时刻不该再响）。 */
+    /** 撤掉某一次服药的常规闹钟槽（临时改时间后，原时刻不该再响）。含全部冗余槽。 */
     private fun cancelRegularSlot(context: Context, medId: String, time: TimeOfDay) {
         val am = context.getSystemService(AlarmManager::class.java) ?: return
-        val pi = PendingIntent.getBroadcast(
-            context,
-            requestCode(medId, time),
-            Intent(context, ReminderReceiver::class.java).apply { action = ACTION_FIRE },
-            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
-        )
-        if (pi != null) {
-            am.cancel(pi)
-            pi.cancel()
+        for (day in 0 until REDUNDANT_DAYS) {
+            val pi = PendingIntent.getBroadcast(
+                context,
+                requestCode(medId, time, day),
+                Intent(context, ReminderReceiver::class.java).apply { action = ACTION_FIRE },
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+            )
+            if (pi != null) {
+                am.cancel(pi)
+                pi.cancel()
+            }
         }
     }
 
@@ -461,15 +528,17 @@ object Reminders {
 
     private fun cancelDeferred(context: Context, medId: String, time: TimeOfDay) {
         val am = context.getSystemService(AlarmManager::class.java) ?: return
-        val pi = PendingIntent.getBroadcast(
-            context,
-            deferredRequestCode(medId, time),
-            Intent(context, ReminderReceiver::class.java).apply { action = ACTION_FIRE },
-            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
-        )
-        if (pi != null) {
-            am.cancel(pi)
-            pi.cancel()
+        for (code in listOf(deferredRequestCode(medId, time), legacyDeferredRequestCode(medId, time))) {
+            val pi = PendingIntent.getBroadcast(
+                context,
+                code,
+                Intent(context, ReminderReceiver::class.java).apply { action = ACTION_FIRE },
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+            )
+            if (pi != null) {
+                am.cancel(pi)
+                pi.cancel()
+            }
         }
     }
 
@@ -483,10 +552,15 @@ object Reminders {
     // 恢复日 = pausedUntil 的次日。触发时刻固定 8:00：太早会扰人清梦，而各药首次
     // 时刻不一，挑一个稳妥的固定点比跟着某药走简单、也省一个闹钟槽。
 
-    /** 恢复闹钟的 requestCode：和常规/延后槽都要岔开。
-     *  常规槽是 medId.hashCode()*31 + minutesOfDay；延后槽是它异或 0x5A5A。
-     *  恢复槽只取决于 medId（不挂时刻），用一个独立的固定偏移再异或一次。 */
+    /**
+     * 恢复闹钟的 requestCode：低 3 位取 5（槽位式隔离，见 [deferredRequestCode]）。
+     * 恢复槽只取决于 medId（不挂时刻）。旧版编码（medId.hashCode()*31 xor 0x3C3C）
+     * 保留 legacy 版本用于升级清理。
+     */
     private fun resumeRequestCode(medId: String): Int =
+        (medId.hashCode() * 31 * 8 + 5) and 0x0FFFFFFF
+
+    private fun legacyResumeRequestCode(medId: String): Int =
         (medId.hashCode() * 31) xor 0x3C3C and 0x0FFFFFFF
 
     private fun resumeNotificationId(medId: String): Int = resumeRequestCode(medId)
@@ -524,20 +598,26 @@ object Reminders {
         }
     }
 
-    /** 撤掉某药的恢复提醒闹钟和通知栏上的恢复通知。 */
+    /** 撤掉某药的恢复提醒闹钟和通知栏上的恢复通知（含旧版编码残留）。 */
     fun cancelResume(context: Context, medId: String) {
         val am = context.getSystemService(AlarmManager::class.java) ?: return
-        val pi = PendingIntent.getBroadcast(
-            context,
-            resumeRequestCode(medId),
-            Intent(context, ReminderReceiver::class.java).apply { action = ACTION_RESUME },
-            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
-        )
-        if (pi != null) {
-            am.cancel(pi)
-            pi.cancel()
+        for (code in listOf(resumeRequestCode(medId), legacyResumeRequestCode(medId))) {
+            val pi = PendingIntent.getBroadcast(
+                context,
+                code,
+                Intent(context, ReminderReceiver::class.java).apply { action = ACTION_RESUME },
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+            )
+            if (pi != null) {
+                am.cancel(pi)
+                pi.cancel()
+            }
         }
+        // 通知 id：新旧编码各收一次（旧版升级时通知栏可能还挂着旧 id 的恢复通知）
         runCatching { NotificationManagerCompat.from(context).cancel(resumeNotificationId(medId)) }
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(legacyResumeRequestCode(medId))
+        }
     }
 
     /** 恢复闹钟到点时弹出"今天恢复用药"通知。 */
@@ -568,7 +648,12 @@ object Reminders {
         }
     }
 
-    private fun notificationId(medId: String, time: TimeOfDay): Int = requestCode(medId, time)
+    /**
+     * 服药通知的 id：只取「药 × 时刻」，不带 dayOffset——同一药同一时刻
+     * 不管哪个冗余槽触发，通知都落在同一个 id 上（后到的覆盖先到的，
+     * 表现为只弹一条），这是冗余闹钟不产生重复通知的天然保证。
+     */
+    private fun notificationId(medId: String, time: TimeOfDay): Int = requestCode(medId, time, 0)
 
     // 同 showResumeNotification：权限已在函数开头检查，压掉 Lint 误报。
     @SuppressLint("MissingPermission")

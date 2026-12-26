@@ -41,3 +41,6 @@ RELEASING.md
 # Python 缓存
 __pycache__/
 *.pyc
+
+# 签名文件：本地目录，绝不进仓库（构建脚本已按此路径读取）
+AndroidKeys/

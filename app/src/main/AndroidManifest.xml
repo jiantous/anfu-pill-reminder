@@ -11,6 +11,12 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- 拍药品说明书做文字识别（离线，照片不保存不上传） -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!--
+        唯一用途：检查更新。只访问 GitHub Releases API 一个地址，
+        不发送任何个人信息（详见 README 权限清单）。用药数据本身
+        仍然只存在手机本地，永不上传。
+    -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <uses-feature
         android:name="android.hardware.camera.any"
         android:required="false" />

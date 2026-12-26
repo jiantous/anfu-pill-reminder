@@ -28,6 +28,10 @@ class ReminderReceiver : BroadcastReceiver() {
             "android.intent.action.QUICKBOOT_POWERON",
             "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED",
             ReminderWatchdog.ACTION_WATCHDOG -> {
+                // 先自排下一个守护（链式：不等 rescheduleAll 兜底），
+                // 再全量重排。顺序不能反：rescheduleAll 里如果出错，
+                // 守护链也不能断
+                ReminderWatchdog.schedule(context)
                 Reminders.ensureChannels(context)
                 Reminders.rescheduleAll(context)
                 return

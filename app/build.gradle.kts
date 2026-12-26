@@ -15,12 +15,15 @@ plugins {
  *
  * 路径按顺序查找，不写死在源码里——写死会暴露开发机的用户名，而且别人也用不了：
  *   1. 环境变量 PILL_KEYSTORE_PROPS，指向 keystore.properties 的完整路径
- *   2. 仓库同级的 AndroidKeys/keystore.properties
- *   3. 用户主目录下的 AndroidKeys/keystore.properties
- *   4. 用户主目录下 Projects/AndroidKeys/keystore.properties
+ *   2. 仓库内的 AndroidKeys/keystore.properties（已在 .gitignore 锁死，
+ *      密钥跟项目目录走，换机只搬一个文件夹）
+ *   3. 仓库同级的 AndroidKeys/keystore.properties
+ *   4. 用户主目录下的 AndroidKeys/keystore.properties
+ *   5. 用户主目录下 Projects/AndroidKeys/keystore.properties
  */
 val keystorePropsFile: File = listOfNotNull(
     System.getenv("PILL_KEYSTORE_PROPS")?.let { File(it) },
+    rootProject.file("AndroidKeys/keystore.properties"),
     rootProject.file("../AndroidKeys/keystore.properties"),
     File(System.getProperty("user.home"), "AndroidKeys/keystore.properties"),
     File(System.getProperty("user.home"), "Projects/AndroidKeys/keystore.properties")
@@ -155,8 +158,22 @@ android {
         //             → 同天到期再按粒数；排序与卡片接入同一时间基准，跨日
         //             自动刷新；疗程最后一天吃完的药不再判为"库存紧张"；
         //             排序逻辑抽到 domain 层可测；新增 DESIGN.md 固化产品规则
-        versionCode = 23
-        versionName = "1.1.21"
+        // 24 = 1.1.22 提醒可靠性大修 + 检查更新：
+        //             ① 冗余排闹钟——每个服药时刻同时排未来 3 个发生日的闹钟
+        //               （按排程逐日找，隔天/每周药自动跳过空档），单个闹钟被
+        //               厂商省电策略吞掉不再断链，任一触发自动补满；requestCode
+        //               改为「药×时刻×偏移日」槽位式编码，延后/恢复槽独立槽位，
+        //               结构性无碰撞（新增暴力碰撞测试）；通知 id 不带偏移日，
+        //               冗余闹钟不产生重复通知；升级自动清理旧编码闹钟
+        //             ② 守护闹钟升级——setInexactRepeating 改为精确链式
+        //               （触发即自排下一个），MIUI 等对不精确重复闹钟的
+        //               大幅延迟不再影响断链自愈
+        //             ③ 新增检查更新——仅访问 GitHub Releases 一个地址、
+        //               不发送任何个人信息（一天最多查一次）；有新版时今天页
+        //               出更新横幅，点击直达下载页；为此新增 INTERNET 权限，
+        //               README/关于页隐私文案同步更新（用药数据仍然只存本地）
+        versionCode = 24
+        versionName = "1.1.22"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -245,6 +262,7 @@ dependencies {
     implementation(libs.androidx.material.icons.extended)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.kotlinx.serialization.json)
+
 
     // 拍照识别药品说明书：CameraX 取景拍照 + ML Kit 中文文字识别（完全离线，照片不上传）
     implementation(libs.androidx.camera.core)
