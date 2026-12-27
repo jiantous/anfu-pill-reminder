@@ -177,12 +177,17 @@ private fun AdherenceCard(stat: ScheduleEngine.Adherence) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(Modifier.size(120.dp), contentAlignment = Alignment.Center) {
-                    // M3E 官方波浪圆环（CircularWavyProgressIndicator）：120dp 原版尺寸，
-                    // 只把描边换成波浪样式，与三处波浪进度条统一进度语言
+                    // M3E 官方波浪圆环（CircularWavyProgressIndicator）：120dp 原版尺寸。
+                    // 默认波长 15dp 在 120dp 圆环上挤成 25 个波峰，像锯齿；
+                    // 调为波长 30dp（波峰减半到 12 个）后曲线舒展，与今天页直线
+                    // 波浪进度条的比例语言一致。振幅保持 M3 默认。
+                    // （注意：不要动 amplitude 参数——它在这个组件里只控制波动动画
+                    // 开关，实测覆写它反而会导致波浪不显示。）
                     CircularWavyProgressIndicator(
                         progress = { stat.rate ?: 0f },
                         modifier = Modifier.fillMaxSize(),
-                        trackColor = MaterialTheme.colorScheme.surfaceVariant
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                        wavelength = 30.dp
                     )
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(

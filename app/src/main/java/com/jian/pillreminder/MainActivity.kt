@@ -113,16 +113,13 @@ class MainActivity : ComponentActivity() {
         isColdStart = savedInstanceState == null
         enableEdgeToEdge()
         Reminders.ensureChannels(this)
-        // debug 专用：adb 启动时带 route extra 直达某页，方便真机验证
-        val initialRoute = intent?.getStringExtra("debug_route")
-
         setContent {
             PillReminderTheme {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    PillApp(relaunchSignal.intValue, isColdStart, initialRoute)
+                    PillApp(relaunchSignal.intValue, isColdStart)
                 }
             }
         }
@@ -179,7 +176,7 @@ private val LeafletResultSaver = androidx.compose.runtime.saveable.Saver<
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PillApp(relaunchSignal: Int = 0, isColdStart: Boolean = true, initialRoute: String? = null) {
+private fun PillApp(relaunchSignal: Int = 0, isColdStart: Boolean = true) {
     val vm: MedViewModel = viewModel()
     // rememberNavController：旋转/系统回收重建时返回栈自动恢复（编辑页不丢）；
     // 冷启动兜底回今天页（下方 LaunchedEffect），"每次打开先看到今天"不变
@@ -198,6 +195,27 @@ private fun PillApp(relaunchSignal: Int = 0, isColdStart: Boolean = true, initia
 
     val context = LocalContext.current
 
+    // ---- 更新检查 ----
+    // 冷启动时查一次（每天最多一次，节流防止每次回前台都请求）。
+    // 结果只存内存（remember）：App 退出即忘，符合"不持久化任何网络状态"
+    // 的承诺。UpdateChecker.check 失败一律静默返回 UpToDate，永不抛异常。
+    // 注意：此接线在 1.1.22 提交里丢失（重构 MainActivity 时被还原覆盖），
+    // 1.1.23 重新发布时补回——当时 UpdateChecker 成了从未被调用的代码。
+    var updateAvailable by remember {
+        mutableStateOf<com.jian.pillreminder.update.UpdateChecker.Result?>(null)
+    }
+    var lastUpdateCheckDay by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) {
+        val today = java.time.LocalDate.now().toEpochDay().toInt()
+        if (lastUpdateCheckDay != today) {
+            lastUpdateCheckDay = today
+            val versionName = runCatching {
+                context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: ""
+            }.getOrDefault("")
+            updateAvailable = com.jian.pillreminder.update.UpdateChecker.check(versionName)
+        }
+    }
+
     // 首次进入：把闹钟排上（示例数据改为用户在空状态里主动选择添加）。
     // 冷启动兜底：冷启动（isColdStart，Activity 侧判定）且恢复出了非今天
     // 的栈时强制回今天页。旋转/回收重建（isColdStart=false）不进这段——
@@ -205,9 +223,7 @@ private fun PillApp(relaunchSignal: Int = 0, isColdStart: Boolean = true, initia
     // 强制回今天页时台账草稿一并作废，否则下次加药弹残稿触发挽留。
     LaunchedEffect(Unit) {
         vm.rescheduleAllAlarms()
-        if (!initialRoute.isNullOrBlank()) {
-            nav.navigate(initialRoute)
-        } else if (isColdStart && route != Dest.Today.route) {
+        if (isColdStart && route != Dest.Today.route) {
             vm.clearAllEditDrafts()
             nav.navigate(Dest.Today.route) {
                 popUpTo(nav.graph.id) { inclusive = true }
@@ -584,6 +600,14 @@ private fun PillApp(relaunchSignal: Int = 0, isColdStart: Boolean = true, initia
                     modifier = Modifier.nestedScroll(topBarScrollBehavior.nestedScrollConnection),
                     onOpenMedication = { id -> editingId = id; nav.navigate(Dest.Edit.route) },
                     onOpenMeds = { nav.navigate(Dest.Meds.route) { launchSingleTop = true } },
+                    updateAvailable = updateAvailable,
+                    onOpenReleases = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES_URL))
+                            )
+                        }
+                    },
                     permissionBanner = run {
                         val pending = healthChecks.filterNot { it.granted }
                         val showHealth = pending.isNotEmpty() && !appData.healthBannerDismissed
@@ -690,6 +714,9 @@ private fun PillApp(relaunchSignal: Int = 0, isColdStart: Boolean = true, initia
                 ReminderSetupScreen(
                     checks = healthChecks,
                     vendorHint = remember { ReminderHealth.vendorHint() },
+                    // 首次启动引导（setupGuideShown 仍为 false）是单向引导，
+                    // 不出返回按钮；从设置页/首页横幅进入（已走过引导）显示返回
+                    showBack = appData.setupGuideShown,
                     onFix = { fix(it) },
                     onDone = {
                         vm.markSetupGuideShown()
@@ -700,7 +727,8 @@ private fun PillApp(relaunchSignal: Int = 0, isColdStart: Boolean = true, initia
                         vm.markSetupGuideShown()
                         vm.dismissHealthBanner()
                         nav.popBackStack()
-                    }
+                    },
+                    onBack = { nav.popBackStack() }
                 )
             }
 

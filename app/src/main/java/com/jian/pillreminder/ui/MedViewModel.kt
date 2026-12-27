@@ -224,62 +224,6 @@ class MedViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    /**
-     * 连续全勤天数：从今天（或昨天，今天还没服完不打断连胜）往前数，
-     * 每天都"全部计划内的药都服了"的连续天数。
-     * 同时返回历史最长连胜，给"历史最长 X 天"的展示。
-     */
-    fun streak(): Pair<Int, Int> {
-        val d = repo.data.value
-        if (d.medications.none { !it.archived }) return 0 to 0
-
-        fun dayFullyTaken(date: LocalDate): Boolean {
-            val items = ScheduleEngine.dosesForDate(d.medications, d.logs, date, d.doseOverrides)
-            if (items.isEmpty()) return false
-            // 漏服或跳过都不算全勤；主动跳过是用户决定，不算失败但也不算全勤
-            return items.all { it.status == DoseStatus.TAKEN }
-        }
-
-        val today = LocalDate.now()
-        // 今天没服完不打断连胜（从昨天数），但今天全勤会+1
-        var current = 0
-        var cursor = if (dayFullyTaken(today)) today else today.minusDays(1)
-        // 今天没服药计划（空清单）也不打断——往昨天找
-        while (cursor >= LocalDate.of(2020, 1, 1)) {
-            if (dayFullyTaken(cursor)) {
-                current++
-                cursor = cursor.minusDays(1)
-            } else {
-                // 没有计划的日子跳过（不贡献也不打断）：停药日/无计划日
-                val items = ScheduleEngine.dosesForDate(d.medications, d.logs, cursor, d.doseOverrides)
-                if (items.isEmpty()) {
-                    cursor = cursor.minusDays(1)
-                    continue
-                }
-                break
-            }
-        }
-
-        // 历史最长：从首条记录日扫到今天。数据量大时最多几百次日循环，
-        // 每次 dosesForDate 是内存遍历，可接受（统计页非高频路径）
-        val earliest = d.logs.minOfOrNull { LocalDate.parse(it.date) } ?: return current to current
-        var best = 0
-        var run = 0
-        var day = earliest
-        while (!day.isAfter(today)) {
-            if (dayFullyTaken(day)) {
-                run++
-                if (run > best) best = run
-            } else {
-                val items = ScheduleEngine.dosesForDate(d.medications, d.logs, day, d.doseOverrides)
-                if (items.isNotEmpty()) run = 0
-                // 空计划日不断连胜
-            }
-            day = day.plusDays(1)
-        }
-        return current to maxOf(best, current)
-    }
-
     /** 某天的完成情况，用于日历上色。 */
     fun dayStatus(date: LocalDate): DayStatus {
         val d = repo.data.value
@@ -334,8 +278,6 @@ class MedViewModel(app: Application) : AndroidViewModel(app) {
         Reminders.scheduleResume(getApplication(), updated, until?.toString())
     }
 
-    fun isPaused(med: Medication): Boolean = ScheduleEngine.isPausedNow(med)
-
     // ---- 临时改这次的时间 ----
 
     /** 把某一次服药挪到今天的另一个时刻。 */
@@ -364,9 +306,6 @@ class MedViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun suggestCsvFileName(): String = CsvExporter.suggestFileName()
-
-    /** 设置页上显示"有多少条记录可导出"。 */
-    fun logCount(): Int = repo.data.value.logs.size
 
     // ---- 备份 ----
 

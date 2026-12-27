@@ -100,7 +100,7 @@ fun SettingsScreen(
             // ---- 提醒 ----
             SettingsSection("提醒") {
                 SwitchRow(
-                    title = "提醒保留到确认",
+                    title = "提醒保留到打卡完成",
                     checked = ongoingNotification,
                     onCheckedChange = onOngoingNotificationChange
                 )

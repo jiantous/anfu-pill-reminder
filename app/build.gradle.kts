@@ -172,8 +172,26 @@ android {
         //               不发送任何个人信息（一天最多查一次）；有新版时今天页
         //               出更新横幅，点击直达下载页；为此新增 INTERNET 权限，
         //               README/关于页隐私文案同步更新（用药数据仍然只存本地）
-        versionCode = 24
-        versionName = "1.1.22"
+        // 25 = 1.1.23 锁屏显示完整提醒内容 + 若干界面修复：
+        //             ① 锁屏可见药名——三处通知补 setVisibility(PUBLIC)
+        //               （通知对象自身默认 PRIVATE 会盖过渠道的
+        //               lockscreenVisibility，锁屏只剩占位）；
+        //               服药通知去掉 setOngoing——FLAG_ONGOING_EVENT 会被系统
+        //               当作常驻/服务型通知、锁屏不展开正文（小米/澎湃实测：
+        //               加了 ongoing 锁屏就看不到药名）；「提醒保留到打卡完成」
+        //               语义改用 setAutoCancel(false) 实现（点通知进 App 不
+        //               自动清掉），设置项标题同步改名
+        //             ② 设置页「检查提醒功能是否正常」加顶栏+返回按钮
+        //               （首次启动引导时不显示返回；引导是单向流程）
+        //             ③ 统计页按时服药率圆环波浪调疏（wavelength 15dp→30dp，
+        //               波峰 25→12 个，不再像锯齿）
+        //             ④ 更新检查接线回归——1.1.22 提交时接线丢失（重构
+        //               MainActivity 时被 git checkout 覆盖），UpdateChecker 成了
+        //               从未被调用的死代码，用户收不到更新提示；本版补回
+        //               MainActivity 的每日检查 + TodayScreen 横幅接线
+        //             ⑤ 删除 3 个零调用的死代码方法（streak / isPaused / logCount）
+        versionCode = 25
+        versionName = "1.1.23"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

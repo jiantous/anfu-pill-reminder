@@ -640,6 +640,9 @@ object Reminders {
             .setContentText("暂停已结束，按原计划继续")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            // 锁屏显示完整内容：通知对象自身 visibility 默认 PRIVATE（隐藏正文），
+            // 会盖过渠道的 lockscreenVisibility——必须两个都设 PUBLIC
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setAutoCancel(true)
             .setContentIntent(openApp)
             .build()
@@ -691,14 +694,14 @@ object Reminders {
         val dose = formatDosage(med.dosage) + med.unit
         val mealHint = if (med.mealRelation.label == "无要求") "" else " · ${med.mealRelation.label}"
 
-        // 「提醒不消失」。目标是让漏服变难：提醒响过一次就没了、被划掉或没看见
-        // 就等于没提醒。可在设置里关掉。
+        // 「提醒保留到打卡完成」：用 setAutoCancel(false) 实现——点通知本体进 App
+        // 时不会顺手清掉提醒，避免"看了一眼就当吃过了"。
         //
-        // **注意 setOngoing 挡不住手划**。Android 14 起 FLAG_ONGOING_EVENT 只是
-        // 给系统的排序提示，不再让通知不可清除；真正划不掉的只有绑前台服务的通知，
-        // 而安服没有前台服务权限（也不想为此常驻一个服务）。真机 Android 16 上实测
-        // 横扫即消失。所以这个开关的实际作用只有 setAutoCancel(false)：
-        // 点通知本体去 App 时不会顺手清掉提醒，避免"看了一眼就当吃过了"。
+        // **不要用 setOngoing(true) 来做这件事**：Android 把 FLAG_ONGOING_EVENT
+        // 视为常驻型/服务型通知，锁屏上不展开正文（小米/澎湃实测：加了 ongoing
+        // 锁屏就看不到药名，即使渠道 lockscreenVisibility 和 setVisibility 都是
+        // PUBLIC 也一样）。而且 Android 14 起它本来就挡不住用户手划。
+        // 所以 ongoing 语义只保留 setAutoCancel 这一个即可。
         // 兜底靠 ReminderWatchdog 的补发，不靠这一条通知赖着不走。
         val ongoing = MedRepository.get(context).data.value.ongoingNotification
 
@@ -709,9 +712,13 @@ object Reminders {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             // ALARM 而非 REMINDER：REMINDER 类别在系统免打扰下会被拦掉
             .setCategory(NotificationCompat.CATEGORY_ALARM)
-            // 常驻时不能自动取消，否则点一下通知本体就没了，等于绕过了打卡
+            // 锁屏显示完整内容（药名、剂量、时间）：通知对象自身 visibility 默认
+            // PRIVATE（隐藏正文），会盖过渠道的 lockscreenVisibility——必须两个都设
+            // PUBLIC，否则锁屏上只剩占位、看不到药名
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            // 「提醒保留到打卡完成」：开启时 autoCancel=false，点通知本体进 App 不
+            // 自动清掉提醒；关闭时才自动取消（见上方注释，不用 setOngoing）
             .setAutoCancel(!ongoing)
-            .setOngoing(ongoing)
             .setContentIntent(openApp)
             // Android 8+ 声音以渠道为准，这里的 setSound 只对 API 24-25
             // （无渠道的老设备）生效，与渠道同用系统默认闹钟铃声。
@@ -785,6 +792,7 @@ object Reminders {
             .setContentTitle("${med.name} 快用完了")
             .setContentText("仅剩 ${formatDosage(remaining)}${med.unit}，记得续药")
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setAutoCancel(true)
             .setContentIntent(
                 PendingIntent.getActivity(
